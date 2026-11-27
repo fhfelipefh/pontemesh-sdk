@@ -321,11 +321,23 @@ fn sync_object_with_control_internal(
                         peer.record_validated_fragment(&package, &manifest, &fragment, &bytes)?
                     {
                         if let Some(endpoint) = peer.local_endpoint() {
-                            origin.announce_peer_availability(
+                            let peer_id = peer
+                                .local_peer_id()
+                                .or_else(|| {
+                                    endpoint
+                                        .split("/p2p/")
+                                        .nth(1)
+                                        .and_then(|tail| tail.split('/').next())
+                                        .filter(|id| !id.is_empty())
+                                        .map(ToOwned::to_owned)
+                                })
+                                .unwrap_or_else(|| "sdk-peer".to_string());
+                            let _ = origin.announce_peer_availability_with_peer_id(
                                 &package,
+                                &peer_id,
                                 &endpoint,
                                 &available_fragments,
-                            )?;
+                            );
                         }
                     }
                     let _ = origin.record_event(

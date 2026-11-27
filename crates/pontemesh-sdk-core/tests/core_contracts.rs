@@ -933,3 +933,127 @@ fn progress_map_tracks_required_fragment_states() {
     progress.mark_state(0, FragmentProgressState::Shareable);
     assert_eq!(progress.state(0), FragmentProgressState::Shareable);
 }
+
+#[test]
+fn peer_announcement_serializes_peer_id_and_announcement_failure_does_not_abort_sync() {
+    use pontemesh_sdk_core::p2p::PeerAnnouncement;
+
+    let serialized = serde_json::to_value(&PeerAnnouncement {
+        peer_id: "12D3KooWTestPeer".to_string(),
+        endpoint: "/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWTestPeer".to_string(),
+        available_fragments: vec![0, 1],
+    })
+    .expect("serialize peer announcement");
+    assert_eq!(serialized["peerId"], "12D3KooWTestPeer");
+    assert_eq!(
+        serialized["endpoint"],
+        "/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWTestPeer"
+    );
+    assert_eq!(serialized["availableFragments"], serde_json::json!([0, 1]));
+
+    struct FailingAnnounceOrigin {
+        package: AccessPackage,
+    }
+
+    impl OriginClient for FailingAnnounceOrigin {
+        fn create_access_package(
+            &self,
+            _bucket: &str,
+            _key: &str,
+        ) -> Result<AccessPackage, PontemeshError> {
+            Ok(self.package.clone())
+        }
+
+        fn get_manifest(&self, _bucket: &str, _key: &str) -> Result<Manifest, PontemeshError> {
+            Ok(self.package.manifest.clone())
+        }
+
+        fn record_event(
+            &self,
+            _package_id: &str,
+            _package_token: &str,
+            _bucket: &str,
+            _key: &str,
+            _event_type: &str,
+            _fragment_index: Option<usize>,
+            _source_type: Option<&str>,
+        ) -> Result<(), PontemeshError> {
+            Ok(())
+        }
+
+        fn announce_peer_availability(
+            &self,
+            _package: &AccessPackage,
+            _endpoint: &str,
+            _available_fragments: &[usize],
+        ) -> Result<(), PontemeshError> {
+            Err(PontemeshError::OriginRequestFailed(
+                "422 simulated announce failure".to_string(),
+            ))
+        }
+    }
+
+    struct AnnouncingMockPeer;
+
+    impl PeerTransport for AnnouncingMockPeer {
+        fn can_handle(&self, _source: &AuthorizedSource) -> bool {
+            false
+        }
+
+        fn download_fragment(
+            &self,
+            _source: &AuthorizedSource,
+            _package: &AccessPackage,
+            _manifest: &Manifest,
+            _fragment: &FragmentDescriptor,
+        ) -> Result<Vec<u8>, PontemeshError> {
+            Err(PontemeshError::NoSourceAvailable)
+        }
+
+        fn record_validated_fragment(
+            &self,
+            _package: &AccessPackage,
+            _manifest: &Manifest,
+            fragment: &FragmentDescriptor,
+            _bytes: &[u8],
+        ) -> Result<Option<Vec<usize>>, PontemeshError> {
+            Ok(Some(vec![fragment.index]))
+        }
+
+        fn local_endpoint(&self) -> Option<String> {
+            Some("/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWTestPeer".to_string())
+        }
+
+        fn local_peer_id(&self) -> Option<String> {
+            Some("12D3KooWTestPeer".to_string())
+        }
+    }
+
+    let bytes = b"hello-mesh";
+    let pkg = package(bytes, vec![source("origin", SourceType::Origin, 1)]);
+    let origin = FailingAnnounceOrigin {
+        package: pkg.clone(),
+    };
+    let source_client = FakeSource {
+        bytes_by_source: HashMap::from([("origin".to_string(), Ok(bytes.to_vec()))]),
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let peer = AnnouncingMockPeer;
+    let mut storage = MemoryStorage::new();
+
+    let downloaded = sync_object(
+        &origin,
+        &source_client,
+        &peer,
+        &mut storage,
+        &SyncObjectRequest {
+            bucket: pkg.bucket,
+            key: pkg.key,
+            destination: "unused".into(),
+        },
+        None,
+    )
+    .expect("download must succeed even when peer announcement fails");
+
+    assert_eq!(downloaded, bytes);
+}

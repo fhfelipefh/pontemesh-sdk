@@ -56,4 +56,8 @@ pub trait PeerTransport: Send + Sync {
     fn local_endpoint(&self) -> Option<String> {
         None
     }
+
+    fn local_peer_id(&self) -> Option<String> {
+        None
+    }
 }

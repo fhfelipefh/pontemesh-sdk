@@ -394,6 +394,10 @@ impl PeerTransport for Libp2pTransport {
             .ok()?;
         rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
     }
+
+    fn local_peer_id(&self) -> Option<String> {
+        Some(self.peer_id_string())
+    }
 }
 
 fn run_worker(

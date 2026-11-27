@@ -110,6 +110,16 @@ pub trait OriginClient: Send + Sync {
         available_fragments: &[usize],
     ) -> Result<(), PontemeshError>;
 
+    fn announce_peer_availability_with_peer_id(
+        &self,
+        package: &AccessPackage,
+        _peer_id: &str,
+        endpoint: &str,
+        available_fragments: &[usize],
+    ) -> Result<(), PontemeshError> {
+        self.announce_peer_availability(package, endpoint, available_fragments)
+    }
+
     fn check_software_update(
         &self,
         request: &UpdateCheckRequest,
@@ -333,6 +343,27 @@ impl OriginClient for HttpOriginClient {
         endpoint: &str,
         available_fragments: &[usize],
     ) -> Result<(), PontemeshError> {
+        let derived_peer_id = endpoint
+            .split("/p2p/")
+            .nth(1)
+            .and_then(|tail| tail.split('/').next())
+            .filter(|id| !id.is_empty())
+            .unwrap_or("sdk-peer");
+        self.announce_peer_availability_with_peer_id(
+            package,
+            derived_peer_id,
+            endpoint,
+            available_fragments,
+        )
+    }
+
+    fn announce_peer_availability_with_peer_id(
+        &self,
+        package: &AccessPackage,
+        peer_id: &str,
+        endpoint: &str,
+        available_fragments: &[usize],
+    ) -> Result<(), PontemeshError> {
         let package_id = url_component(&package.id);
         let bucket = url_component(&package.bucket);
         let key = object_path(&package.key);
@@ -343,6 +374,7 @@ impl OriginClient for HttpOriginClient {
             )))
             .bearer_auth(&package.package_token)
             .json(&PeerAnnouncement {
+                peer_id: peer_id.to_string(),
                 endpoint: endpoint.to_string(),
                 available_fragments: available_fragments.to_vec(),
             })
