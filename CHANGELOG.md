@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- A peer that fails is now tried after every other source for 30 seconds, instead of being retried first for every following fragment.
+- A peer that serves a fragment with a wrong SHA-256 is no longer used for the rest of that transfer.
+
 ## 0.3.1
 
 ### Security Hardening & Improvements

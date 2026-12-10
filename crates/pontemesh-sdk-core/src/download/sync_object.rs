@@ -14,6 +14,7 @@ use crate::p2p::PeerTransport;
 use crate::storage::{FragmentState, StorageAdapter};
 use sha2::{Digest, Sha256};
 
+use super::fallback_coordinator::SourceHealth;
 use super::fragment_downloader::download_fragment;
 use super::{ProgressMap, SourceSelector};
 
@@ -236,6 +237,7 @@ fn sync_object_with_control_internal(
         SourceSelector::new(&package.authorized_sources, &package.source_selection, peer);
     let mut progress_map = ProgressMap::default();
     let mut summary = TransferSummary::default();
+    let mut source_health = SourceHealth::default();
 
     let mut fragments = manifest.fragments.clone();
     fragments.sort_by_key(|fragment| fragment.index);
@@ -261,7 +263,7 @@ fn sync_object_with_control_internal(
         }
 
         let mut last_error = None;
-        let candidate_sources = selector.sources_for(&fragment);
+        let candidate_sources = source_health.prioritize(selector.sources_for(&fragment));
         if candidate_sources.is_empty() {
             return Err(PontemeshError::NoSourceAvailable);
         }
@@ -364,6 +366,7 @@ fn sync_object_with_control_internal(
                 }
                 Err(error) => {
                     failed_sources += 1;
+                    source_health.record_failure(&source, &error);
                     record_summary_failure(&mut summary, source.source_type, &error);
                     emit(
                         &mut observer,
