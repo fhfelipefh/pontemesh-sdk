@@ -20,6 +20,20 @@ use crate::errors::PontemeshError;
 use crate::p2p::{DisabledPeerTransport, Libp2pTransport, P2pTransportKind, PeerTransport};
 use crate::release::{SoftwareUpdateInfo, UpdateCheckRequest};
 use crate::storage::FilesystemStorage;
+use std::time::Duration;
+
+/// A transport that serves other clients only after the Origin approves them.
+fn start_libp2p(
+    config: &PontemeshClientConfig,
+    listen_addrs: &[String],
+    announce_addrs: &[String],
+    request_timeout: Duration,
+) -> Result<Libp2pTransport, PontemeshError> {
+    let transport = Libp2pTransport::start(listen_addrs, announce_addrs)?;
+    transport.set_peer_timeout(request_timeout);
+    transport.set_authorizer(Arc::new(HttpOriginClient::new(config.clone())));
+    Ok(transport)
+}
 
 pub struct PontemeshClient {
     config: Option<PontemeshClientConfig>,
@@ -35,10 +49,13 @@ impl PontemeshClient {
         let peer: Box<dyn PeerTransport> = if !config.suspended && config.p2p.enabled {
             let started: Result<Box<dyn PeerTransport>, PontemeshError> = match config.p2p.transport
             {
-                P2pTransportKind::Libp2p => {
-                    Libp2pTransport::start(&config.p2p.listen_addrs, &config.p2p.announce_addrs)
-                        .map(|peer| Box::new(peer) as Box<dyn PeerTransport>)
-                }
+                P2pTransportKind::Libp2p => start_libp2p(
+                    &config,
+                    &config.p2p.listen_addrs,
+                    &config.p2p.announce_addrs,
+                    config.p2p.request_timeout,
+                )
+                .map(|peer| Box::new(peer) as Box<dyn PeerTransport>),
                 P2pTransportKind::Disabled => Err(PontemeshError::PeerTransportNotEnabled),
             };
             match started {
@@ -121,9 +138,11 @@ impl PontemeshClient {
                 if let Ok(mut peer) = self.peer.write() {
                     match config.p2p.transport {
                         P2pTransportKind::Libp2p => {
-                            if let Ok(p2p) = Libp2pTransport::start(
+                            if let Ok(p2p) = start_libp2p(
+                                config,
                                 &config.p2p.listen_addrs,
                                 &config.p2p.announce_addrs,
+                                config.p2p.request_timeout,
                             ) {
                                 *peer = Box::new(p2p);
                             }
@@ -168,7 +187,10 @@ impl PontemeshClient {
             .peer
             .write()
             .map_err(|e| PontemeshError::Internal(e.to_string()))?;
-        *peer = Box::new(Libp2pTransport::start(&listen_addrs, &[])?);
+        *peer = Box::new(match &self.config {
+            Some(config) => start_libp2p(config, &listen_addrs, &[], config.p2p.request_timeout)?,
+            None => Libp2pTransport::start(&listen_addrs, &[])?,
+        });
         Ok(())
     }
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+### Breaking
+
+- Peer protocol is now `/pontemesh/fragment/2`; it does not talk to older SDKs.
+- Needs an Origin that lists `peerId`/`transport` for peer sources and offers the peer authorization route.
+- A `Libp2pTransport` created directly serves nobody until `set_authorizer` is called.
+- `Manifest` gained `merkle_root` and `P2pConfig` gained `request_timeout`.
+
+### Features
+
+- Fragment maps exchanged between peers, mDNS discovery of LAN addresses, Merkle root check of the manifest.
+- Peer response timeout of 1.5 s by default (was 5 s per request, 10 s to connect).
+
+### Fixes
+
+- Clients holding different access packages can now serve each other.
+- A peer that fails is now tried after every other source for 30 seconds, instead of being retried first for every following fragment.
+- A peer that serves a fragment with a wrong SHA-256 is no longer used for the rest of that transfer.
+
 ## 0.3.1
 
 ### Security Hardening & Improvements

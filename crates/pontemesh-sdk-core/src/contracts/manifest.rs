@@ -14,6 +14,9 @@ pub struct Manifest {
     pub object_sha256: String,
     pub fragment_size_bytes: usize,
     pub fragments: Vec<FragmentDescriptor>,
+    /// Merkle root of the fragment hashes. Absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merkle_root: Option<String>,
     pub availability_state: String,
     pub created_at: String,
 }

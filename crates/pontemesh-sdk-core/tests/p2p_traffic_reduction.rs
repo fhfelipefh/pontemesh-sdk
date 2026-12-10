@@ -172,6 +172,7 @@ fn manifest(bytes: &[u8], fragment_size: usize) -> Manifest {
         object_sha256: sha256_hex(bytes),
         fragment_size_bytes: fragment_size,
         fragments,
+        merkle_root: None,
         availability_state: "AVAILABLE".to_string(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
     }

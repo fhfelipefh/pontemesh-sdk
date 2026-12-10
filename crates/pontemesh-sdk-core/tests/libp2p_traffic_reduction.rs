@@ -1,9 +1,11 @@
+mod support;
+
 use pontemesh_sdk_core::client::{OriginClient, SourceClient};
 use pontemesh_sdk_core::contracts::*;
 use pontemesh_sdk_core::download::{sync_object_with_summary, SyncObjectRequest, TransferSummary};
 use pontemesh_sdk_core::errors::PontemeshError;
 use pontemesh_sdk_core::integrity::sha256_hex;
-use pontemesh_sdk_core::p2p::{DisabledPeerTransport, Libp2pTransport};
+use pontemesh_sdk_core::p2p::DisabledPeerTransport;
 use pontemesh_sdk_core::storage::MemoryStorage;
 
 #[derive(Clone)]
@@ -77,8 +79,7 @@ fn p2p_reduces_origin_traffic_against_origin_only_baseline() {
         5,
     );
 
-    let seeder =
-        Libp2pTransport::start(&["/ip4/127.0.0.1/tcp/0".to_string()], &[]).expect("start seeder");
+    let seeder = support::serving_peer();
     let seeder_package = package(
         manifest.clone(),
         vec![peer_source(
@@ -178,6 +179,7 @@ fn manifest(bytes: &[u8], fragment_size: usize) -> Manifest {
         object_sha256: sha256_hex(bytes),
         fragment_size_bytes: fragment_size,
         fragments,
+        merkle_root: None,
         availability_state: "AVAILABLE".to_string(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
     }
