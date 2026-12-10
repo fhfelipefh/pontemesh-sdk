@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{
@@ -9,7 +10,7 @@ use std::time::Instant;
 use crate::client::{OriginClient, SourceClient};
 use crate::contracts::{AccessPackage, AuthorizedSource, Manifest, SourceType};
 use crate::errors::PontemeshError;
-use crate::integrity::{sha256_hex, validate_fragment};
+use crate::integrity::{merkle_root, sha256_hex, validate_fragment};
 use crate::p2p::PeerTransport;
 use crate::storage::{FragmentState, StorageAdapter};
 use sha2::{Digest, Sha256};
@@ -238,6 +239,7 @@ fn sync_object_with_control_internal(
     let mut progress_map = ProgressMap::default();
     let mut summary = TransferSummary::default();
     let mut source_health = SourceHealth::default();
+    let mut peer_maps: HashMap<String, (Instant, Option<BTreeSet<usize>>)> = HashMap::new();
 
     let mut fragments = manifest.fragments.clone();
     fragments.sort_by_key(|fragment| fragment.index);
@@ -263,6 +265,7 @@ fn sync_object_with_control_internal(
         }
 
         let mut last_error = None;
+        let mut fetched = false;
         let candidate_sources = source_health.prioritize(selector.sources_for(&fragment));
         if candidate_sources.is_empty() {
             return Err(PontemeshError::NoSourceAvailable);
@@ -273,6 +276,28 @@ fn sync_object_with_control_internal(
             if cancellation.is_cancelled() {
                 return Err(PontemeshError::Cancelled);
             }
+            // Peers exchange fragment maps, which can only narrow what the
+            // Origin listed. A map without the fragment is asked again later.
+            let advertised = if source.source_type == SourceType::Peer {
+                match peer_maps.get(&source.id) {
+                    Some((asked, map))
+                        if asked.elapsed() < PEER_MAP_TTL
+                            || map.as_ref().is_none_or(|map| map.contains(&fragment.index)) =>
+                    {
+                        Ok(map.clone())
+                    }
+                    _ => peer
+                        .query_availability(&source, &package, &manifest)
+                        .inspect(|map| {
+                            peer_maps.insert(source.id.clone(), (Instant::now(), map.clone()));
+                        }),
+                }
+            } else {
+                Ok(None)
+            };
+            if matches!(&advertised, Ok(Some(map)) if !map.contains(&fragment.index)) {
+                continue;
+            }
             emit(
                 &mut observer,
                 TransferEvent::FragmentDownloadStarted {
@@ -282,7 +307,10 @@ fn sync_object_with_control_internal(
                 },
             );
             let download_started = Instant::now();
-            match download_fragment(&package, source_client, peer, &source, &manifest, &fragment)
+            match advertised
+                .and_then(|_| {
+                    download_fragment(&package, source_client, peer, &source, &manifest, &fragment)
+                })
                 .and_then(|bytes| {
                     emit(
                         &mut observer,
@@ -362,6 +390,7 @@ fn sync_object_with_control_internal(
                         );
                     }
                     last_error = None;
+                    fetched = true;
                     break;
                 }
                 Err(error) => {
@@ -390,8 +419,8 @@ fn sync_object_with_control_internal(
             }
         }
 
-        if let Some(error) = last_error {
-            return Err(error);
+        if !fetched {
+            return Err(last_error.unwrap_or(PontemeshError::NoSourceAvailable));
         }
     }
 
@@ -431,6 +460,8 @@ fn sync_object_with_control_internal(
         summary,
     })
 }
+
+const PEER_MAP_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
 struct HashingWriter<'a> {
     inner: &'a mut dyn Write,
@@ -582,6 +613,16 @@ fn validate_manifest_contract(
         return Err(PontemeshError::InvalidArgument(
             "manifest total size does not match fragment ranges".to_string(),
         ));
+    }
+    if let Some(expected) = &manifest.merkle_root {
+        let mut ordered: Vec<_> = manifest.fragments.iter().collect();
+        ordered.sort_by_key(|fragment| fragment.index);
+        let actual = merkle_root(ordered.iter().map(|fragment| fragment.sha256.as_str()));
+        if !actual.is_some_and(|actual| actual.eq_ignore_ascii_case(expected)) {
+            return Err(PontemeshError::HashMismatch(
+                "manifest Merkle root does not match fragment hashes".to_string(),
+            ));
+        }
     }
     Ok(())
 }

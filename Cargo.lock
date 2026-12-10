@@ -2298,6 +2298,7 @@ dependencies = [
  "fs2",
  "futures",
  "hex",
+ "hmac",
  "libp2p",
  "reqwest",
  "serde",

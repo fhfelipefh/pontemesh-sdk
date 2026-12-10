@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::contracts::{AccessPackage, CreateAccessPackageRequest, Manifest, SourceType};
 use crate::errors::PontemeshError;
-use crate::p2p::PeerAnnouncement;
+use crate::p2p::{PeerAnnouncement, PeerAuthorizationCheck, PeerAuthorizer};
 use crate::release::{SoftwareUpdateInfo, UpdateCheckRequest};
 
 use std::path::PathBuf;
@@ -184,6 +184,34 @@ impl HttpOriginClient {
         if package.fallback.source_type == "ORIGIN" {
             package.fallback.object_endpoint = endpoint;
         }
+    }
+}
+
+impl PeerAuthorizer for HttpOriginClient {
+    fn authorize(&self, check: &PeerAuthorizationCheck) -> Result<(), PontemeshError> {
+        let package_id = url_component(&check.package_id);
+        let bucket = url_component(&check.bucket);
+        let key = object_path(&check.key);
+        let response = self
+            .http
+            .post(self.url(&format!(
+                "/pontemesh/access-packages/{package_id}/peer-authorizations/{bucket}/{key}"
+            )))
+            .bearer_auth(&check.package_token)
+            .json(&json!({
+                "requesterPackageId": check.requester_package_id,
+                "requesterPeerId": check.requester_peer_id,
+                "proof": check.proof,
+            }))
+            .send()
+            .map_err(|error| PontemeshError::OriginRequestFailed(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(PontemeshError::AccessDenied(format!(
+                "Origin refused the peer request with HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        Ok(())
     }
 }
 

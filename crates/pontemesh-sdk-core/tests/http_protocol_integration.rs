@@ -619,6 +619,7 @@ fn manifest_contract() -> Manifest {
                 fallback_range_header: format!("bytes=10-{}", object.len() - 1),
             },
         ],
+        merkle_root: None,
         availability_state: "AVAILABLE".to_string(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
     }

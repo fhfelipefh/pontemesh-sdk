@@ -1,3 +1,5 @@
+mod support;
+
 use std::sync::{Arc, Mutex};
 
 use pontemesh_sdk_core::client::{OriginClient, SourceClient};
@@ -5,7 +7,7 @@ use pontemesh_sdk_core::contracts::*;
 use pontemesh_sdk_core::download::{sync_object_with_summary, SyncObjectRequest, TransferSummary};
 use pontemesh_sdk_core::errors::PontemeshError;
 use pontemesh_sdk_core::integrity::sha256_hex;
-use pontemesh_sdk_core::p2p::{Libp2pTransport, PeerTransport};
+use pontemesh_sdk_core::p2p::PeerTransport;
 use pontemesh_sdk_core::storage::MemoryStorage;
 
 type Announcements = Arc<Mutex<Vec<(String, Vec<usize>)>>>;
@@ -81,8 +83,7 @@ impl SourceClient for MeshSource {
 fn multi_sdk_mesh_downloads_from_peers_and_completes_objects() {
     let object = b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".to_vec();
     let manifest = manifest(&object, 8);
-    let seeder_server =
-        Libp2pTransport::start(&["/ip4/127.0.0.1/tcp/0".to_string()], &[]).expect("start seeder");
+    let seeder_server = support::serving_peer();
     let seeder_source = peer_source(
         "seeder",
         &seeder_server.endpoint(),
@@ -112,8 +113,7 @@ fn multi_sdk_mesh_downloads_from_peers_and_completes_objects() {
         let source = MeshSource {
             object: object.clone(),
         };
-        let peer = Libp2pTransport::start(&["/ip4/127.0.0.1/tcp/0".to_string()], &[])
-            .expect("start downloader peer");
+        let peer = support::serving_peer();
         let mut storage = MemoryStorage::new();
         let result = sync_object_with_summary(
             &origin,
@@ -184,6 +184,7 @@ fn manifest(bytes: &[u8], fragment_size: usize) -> Manifest {
         object_sha256: sha256_hex(bytes),
         fragment_size_bytes: fragment_size,
         fragments,
+        merkle_root: None,
         availability_state: "AVAILABLE".to_string(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
     }

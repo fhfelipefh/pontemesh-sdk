@@ -83,6 +83,7 @@ fn manifest(bytes: &[u8]) -> Manifest {
         object_sha256: sha256_hex(bytes),
         fragment_size_bytes: bytes.len(),
         fragments: vec![fragment(0, bytes)],
+        merkle_root: None,
         availability_state: "AVAILABLE".to_string(),
         created_at: "2026-01-01T00:00:00Z".to_string(),
     }
@@ -523,6 +524,7 @@ fn p2p_required_returns_startup_error_instead_of_silent_disable() {
                 announce_addrs: Vec::new(),
                 listen_addr: Some("127.0.0.1:1:not-a-socket".to_string()),
                 announce_addr: None,
+                ..Default::default()
             },
             ..Default::default()
         },

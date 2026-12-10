@@ -861,8 +861,22 @@ fn assert_no_secret_leak(output: &std::path::Path) -> Result<(), String> {
 }
 
 fn start_peer(label: &str) -> Result<Libp2pTransport, String> {
-    Libp2pTransport::start(&["/ip4/127.0.0.1/tcp/0".to_string()], &[])
-        .map_err(|error| format!("start {label}: {error}"))
+    let peer = Libp2pTransport::start(&["/ip4/127.0.0.1/tcp/0".to_string()], &[])
+        .map_err(|error| format!("start {label}: {error}"))?;
+    peer.set_authorizer(std::sync::Arc::new(ApproveAll));
+    Ok(peer)
+}
+
+/// The benchmark has no Origin server to approve peer requests.
+struct ApproveAll;
+
+impl pontemesh_sdk_core::p2p::PeerAuthorizer for ApproveAll {
+    fn authorize(
+        &self,
+        _: &pontemesh_sdk_core::p2p::PeerAuthorizationCheck,
+    ) -> Result<(), PontemeshError> {
+        Ok(())
+    }
 }
 
 enum SeedMode {

@@ -45,6 +45,7 @@ impl MockOriginClient {
                 priority: "NORMAL".to_string(),
                 fallback_range_header: format!("bytes=0-{}", payload.len().saturating_sub(1)),
             }],
+            merkle_root: None,
             availability_state: "AVAILABLE".to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
         };
