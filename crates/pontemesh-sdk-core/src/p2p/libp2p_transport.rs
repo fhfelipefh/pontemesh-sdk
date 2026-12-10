@@ -91,14 +91,24 @@ type FragmentCodec =
     request_response::cbor::Behaviour<Libp2pFragmentRequest, Libp2pFragmentResponse>;
 type AuthorizerSlot = Arc<RwLock<Option<Arc<dyn PeerAuthorizer>>>>;
 
-#[derive(NetworkBehaviour)]
-struct FragmentBehaviour {
-    request_response: FragmentCodec,
-    availability: AvailabilityCodec,
-    /// Finds LAN addresses of peers. Only peers listed by the Origin are ever
-    /// dialed, so discovery never adds a source.
-    mdns: Toggle<mdns::tokio::Behaviour>,
-    ping: ping::Behaviour,
+use behaviour::{FragmentBehaviour, FragmentBehaviourEvent};
+
+/// The mDNS handler never emits events, so newer compilers report the code the
+/// derive generates for it as unreachable.
+mod behaviour {
+    #![allow(unreachable_code)]
+
+    use super::{mdns, ping, AvailabilityCodec, FragmentCodec, NetworkBehaviour, Toggle};
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct FragmentBehaviour {
+        pub(super) request_response: FragmentCodec,
+        pub(super) availability: AvailabilityCodec,
+        /// Finds LAN addresses of peers. Only peers listed by the Origin are
+        /// ever dialed, so discovery never adds a source.
+        pub(super) mdns: Toggle<mdns::tokio::Behaviour>,
+        pub(super) ping: ping::Behaviour,
+    }
 }
 
 #[derive(Clone)]
@@ -689,7 +699,7 @@ async fn run_swarm(
                 ping: ping::Behaviour::default(),
             }
         })
-        .map_err(|error| PontemeshError::Internal(error_message(error)))?
+        .unwrap_or_else(|never| match never {})
         .with_swarm_config(|config| config.with_idle_connection_timeout(Duration::from_secs(30)))
         .build();
 
