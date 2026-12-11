@@ -91,7 +91,11 @@ fn bytes_of(fragment: &FragmentDescriptor) -> Vec<u8> {
 }
 
 fn manifest() -> Manifest {
-    let fragments: Vec<FragmentDescriptor> = PAYLOAD
+    manifest_of(PAYLOAD)
+}
+
+fn manifest_of(payload: &[u8]) -> Manifest {
+    let fragments: Vec<FragmentDescriptor> = payload
         .chunks(4)
         .enumerate()
         .map(|(index, chunk)| FragmentDescriptor {
@@ -112,10 +116,10 @@ fn manifest() -> Manifest {
         bucket: "b".to_string(),
         key: "k".to_string(),
         version: "1".to_string(),
-        total_size_bytes: PAYLOAD.len() as i64,
+        total_size_bytes: payload.len() as i64,
         content_type: "application/octet-stream".to_string(),
         object_hash_algorithm: "SHA256".to_string(),
-        object_sha256: sha256_hex(PAYLOAD),
+        object_sha256: sha256_hex(payload),
         fragment_size_bytes: 4,
         merkle_root: merkle_root(fragments.iter().map(|f| f.sha256.as_str())),
         fragments,
@@ -266,4 +270,34 @@ fn manifest_with_wrong_merkle_root_is_rejected() {
         download(tampered),
         Err(PontemeshError::HashMismatch(_))
     ));
+}
+
+/// A LAN download asks for far more than 64 small fragments in one second.
+#[test]
+fn one_peer_serves_many_small_fragments_without_dropping_requests() {
+    let payload: Vec<u8> = (0..1200u32).map(|i| i as u8).collect();
+    let manifest = manifest_of(&payload);
+    let seeder = start();
+    seeder.set_authorizer(issued(&["downloader"]));
+    let mut own = package("package-of-the-seeder", &[]);
+    own.manifest = manifest.clone();
+    for (fragment, bytes) in manifest.fragments.iter().zip(payload.chunks(4)) {
+        seeder
+            .add_validated_fragment(&own, &manifest, fragment, bytes)
+            .unwrap();
+    }
+    let mut wanted = package("downloader", &[seeder.endpoint()]);
+    wanted.manifest = manifest.clone();
+    for source in &mut wanted.authorized_sources {
+        source.available_fragments = (0..manifest.fragments.len() as i64).collect();
+    }
+
+    let downloader = start();
+    let source = wanted.authorized_sources[0].clone();
+    for (fragment, bytes) in manifest.fragments.iter().zip(payload.chunks(4)) {
+        let received = downloader
+            .download_fragment(&source, &wanted, &manifest, fragment)
+            .unwrap_or_else(|error| panic!("fragment {}: {error}", fragment.index));
+        assert_eq!(received, bytes);
+    }
 }
