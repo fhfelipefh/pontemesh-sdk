@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- Fix: a peer stopped answering after 64 requests in one second, so downloads
+  of small fragments fell back to the Origin. The per-requester limit is now
+  256 MiB/s of uploaded data, with a 4096 requests/s ceiling against floods.
+
 ## 0.4.0
 
 ### Breaking

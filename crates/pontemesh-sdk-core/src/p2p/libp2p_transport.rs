@@ -128,7 +128,10 @@ struct Grant {
 }
 
 const MAX_STORED_FRAGMENTS: usize = 10_000;
-const MAX_REQUESTS_PER_PEER_PER_WINDOW: u32 = 64;
+/// Only stops request floods: a download asks for hundreds of small fragments per second.
+const MAX_REQUESTS_PER_PEER_PER_WINDOW: u32 = 4096;
+/// Upload ceiling per requester, above what a gigabit link carries.
+const MAX_BYTES_PER_PEER_PER_WINDOW: usize = 256 * 1024 * 1024;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(1);
 
 /// Requester PeerId, requester package, manifest and proof.
@@ -140,7 +143,7 @@ struct PeerStore {
     grants: HashMap<String, Grant>,
     approved: HashMap<Requester, Instant>,
     in_flight: usize,
-    peer_request_counters: HashMap<PeerId, (u32, Instant)>,
+    peer_usage: HashMap<PeerId, PeerUsage>,
 }
 
 impl PeerStore {
@@ -155,27 +158,51 @@ impl PeerStore {
         indexes
     }
 
-    fn check_and_increment_rate_limit(&mut self, peer_id: PeerId) -> bool {
+    /// What this peer used in the current window.
+    fn usage(&mut self, peer_id: PeerId) -> &mut PeerUsage {
         let now = Instant::now();
-        if self.peer_request_counters.len() > 1024 {
-            self.peer_request_counters
-                .retain(|_, (_, ts)| now.duration_since(*ts) <= RATE_LIMIT_WINDOW);
+        if self.peer_usage.len() > 1024 {
+            self.peer_usage
+                .retain(|_, usage| now.duration_since(usage.since) <= RATE_LIMIT_WINDOW);
         }
 
-        let entry = self
-            .peer_request_counters
-            .entry(peer_id)
-            .or_insert((0, now));
-        if now.duration_since(entry.1) > RATE_LIMIT_WINDOW {
-            *entry = (1, now);
-            true
-        } else if entry.0 < MAX_REQUESTS_PER_PEER_PER_WINDOW {
-            entry.0 += 1;
-            true
-        } else {
-            false
+        let fresh = PeerUsage {
+            requests: 0,
+            bytes: 0,
+            since: now,
+        };
+        let usage = self.peer_usage.entry(peer_id).or_insert(fresh);
+        if now.duration_since(usage.since) > RATE_LIMIT_WINDOW {
+            *usage = fresh;
         }
+        usage
     }
+
+    fn allow_request(&mut self, peer_id: PeerId) -> bool {
+        let usage = self.usage(peer_id);
+        let allowed = usage.requests < MAX_REQUESTS_PER_PEER_PER_WINDOW;
+        if allowed {
+            usage.requests += 1;
+        }
+        allowed
+    }
+
+    /// A fragment larger than the whole budget is still served once per window.
+    fn allow_upload(&mut self, peer_id: PeerId, size: usize) -> bool {
+        let usage = self.usage(peer_id);
+        let allowed = usage.bytes < MAX_BYTES_PER_PEER_PER_WINDOW;
+        if allowed {
+            usage.bytes = usage.bytes.saturating_add(size);
+        }
+        allowed
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PeerUsage {
+    requests: u32,
+    bytes: usize,
+    since: Instant,
 }
 
 /// An inbound request waiting for authorization.
@@ -747,9 +774,10 @@ async fn run_swarm(
             },
             Some(done) = authorized_rx.recv() => {
                 store.in_flight -= 1;
+                let requester = done.requester.0;
                 if done.allowed {
                     store.approved.insert(done.requester, Instant::now());
-                    respond(swarm.behaviour_mut(), &store, done.inbound);
+                    respond(swarm.behaviour_mut(), &mut store, requester, done.inbound);
                 }
             }
             event = swarm.select_next_some() => match event {
@@ -847,9 +875,7 @@ fn admit(
     peer: PeerId,
     inbound: Inbound,
 ) {
-    if !store.check_and_increment_rate_limit(peer)
-        || inbound.protocol_version() != LIBP2P_PROTOCOL_VERSION
-    {
+    if !store.allow_request(peer) || inbound.protocol_version() != LIBP2P_PROTOCOL_VERSION {
         return;
     }
     let requester = inbound.requester(peer);
@@ -863,7 +889,7 @@ fn admit(
         .approved
         .retain(|_, approved| approved.elapsed() < AUTHORIZATION_TTL);
     if store.approved.contains_key(&requester) {
-        respond(behaviour, store, inbound);
+        respond(behaviour, store, peer, inbound);
         return;
     }
     let Some(authorizer) = authorizer.read().ok().and_then(|slot| slot.clone()) else {
@@ -894,11 +920,18 @@ fn admit(
     });
 }
 
-fn respond(behaviour: &mut FragmentBehaviour, store: &PeerStore, inbound: Inbound) {
+fn respond(
+    behaviour: &mut FragmentBehaviour,
+    store: &mut PeerStore,
+    peer: PeerId,
+    inbound: Inbound,
+) {
     match inbound {
         Inbound::Fragment(request, channel) => {
             if let Ok(response) = handle_fragment_request(&request, store) {
-                let _ = behaviour.request_response.send_response(channel, response);
+                if store.allow_upload(peer, response.bytes.len()) {
+                    let _ = behaviour.request_response.send_response(channel, response);
+                }
             }
         }
         Inbound::Availability(request, channel) => {
@@ -978,4 +1011,34 @@ pub fn source_endpoint_to_multiaddr(endpoint: &str) -> Option<Multiaddr> {
         let (host, port) = socket.rsplit_once(':')?;
         format!("/ip4/{host}/tcp/{port}").parse().ok()
     })
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+
+    fn peer() -> PeerId {
+        PeerId::from(identity::Keypair::generate_ed25519().public())
+    }
+
+    #[test]
+    fn upload_is_capped_by_volume_per_requester() {
+        let mut store = PeerStore::default();
+        let (greedy, other) = (peer(), peer());
+
+        assert!(store.allow_upload(greedy, MAX_BYTES_PER_PEER_PER_WINDOW));
+        assert!(!store.allow_upload(greedy, 1));
+        assert!(store.allow_upload(other, 1));
+    }
+
+    #[test]
+    fn request_floods_are_cut_off() {
+        let mut store = PeerStore::default();
+        let flooder = peer();
+
+        for _ in 0..MAX_REQUESTS_PER_PEER_PER_WINDOW {
+            assert!(store.allow_request(flooder));
+        }
+        assert!(!store.allow_request(flooder));
+    }
 }
