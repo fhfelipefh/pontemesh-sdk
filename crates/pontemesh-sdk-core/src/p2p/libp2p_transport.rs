@@ -27,7 +27,7 @@ use super::peer_auth::{peer_proof, PeerAuthorizationCheck, PeerAuthorizer};
 use super::peer_protocol::request_nonce;
 use super::peer_transport::PeerTransport;
 
-pub const FRAGMENT_PROTOCOL: &str = "/pontemesh/fragment/2";
+pub const FRAGMENT_PROTOCOL: &str = "/pontemesh/fragment/3";
 pub const AVAILABILITY_PROTOCOL: &str = "/pontemesh/availability/1";
 pub const LIBP2P_PROTOCOL_VERSION: u16 = 2;
 pub const DEFAULT_PEER_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -82,6 +82,8 @@ pub struct Libp2pFragmentResponse {
     pub size_bytes: usize,
     pub sha256: String,
     pub request_nonce: String,
+    /// Encoded as a CBOR byte string; as a list of integers it nearly doubles.
+    #[serde(with = "serde_bytes")]
     pub bytes: Vec<u8>,
 }
 

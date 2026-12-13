@@ -1,6 +1,6 @@
 # P2P Protocol
 
-The current production P2P protocol is libp2p request-response over authenticated encrypted channels. The SDK uses a real libp2p `PeerId`, Noise secure channel, Yamux multiplexing, and CBOR-framed requests on `/pontemesh/fragment/2` (fragments) and `/pontemesh/availability/1` (fragment maps).
+The current production P2P protocol is libp2p request-response over authenticated encrypted channels. The SDK uses a real libp2p `PeerId`, Noise secure channel, Yamux multiplexing, and CBOR-framed requests on `/pontemesh/fragment/3` (fragments, with the content as a CBOR byte string) and `/pontemesh/availability/1` (fragment maps).
 
 ```text
 P2P funcional local: pronto

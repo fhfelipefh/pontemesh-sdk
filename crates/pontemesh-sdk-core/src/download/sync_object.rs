@@ -370,14 +370,11 @@ fn sync_object_with_control_internal(
                             );
                         }
                     }
-                    let _ = origin.record_event(
-                        &package.id,
-                        &package.package_token,
-                        &request.bucket,
-                        &request.key,
+                    let _ = origin.record_source_event(
+                        &package,
                         "FRAGMENT_VALIDATED",
-                        Some(fragment.index),
-                        Some(source_type_name(source.source_type)),
+                        fragment.index,
+                        &source,
                     );
                     progress_map.mark(fragment.index, bytes.len() as u64);
                     record_summary_success(&mut summary, source.source_type, bytes.len() as u64);
@@ -405,14 +402,11 @@ fn sync_object_with_control_internal(
                             reason: error.to_string(),
                         },
                     );
-                    let _ = origin.record_event(
-                        &package.id,
-                        &package.package_token,
-                        &request.bucket,
-                        &request.key,
+                    let _ = origin.record_source_event(
+                        &package,
                         "SOURCE_FAILED",
-                        Some(fragment.index),
-                        Some(source_type_name(source.source_type)),
+                        fragment.index,
+                        &source,
                     );
                     last_error = Some(error);
                 }
