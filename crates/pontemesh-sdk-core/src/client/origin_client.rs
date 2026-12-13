@@ -3,7 +3,10 @@ use std::sync::Mutex;
 
 use serde_json::json;
 
-use crate::contracts::{AccessPackage, CreateAccessPackageRequest, Manifest, SourceType};
+use crate::contracts::{
+    AccessPackage, AuthorizedSource, CreateAccessPackageRequest, Manifest, SourceType,
+};
+use crate::download::sync_object::source_type_name;
 use crate::errors::PontemeshError;
 use crate::p2p::{PeerAnnouncement, PeerAuthorizationCheck, PeerAuthorizer};
 use crate::release::{SoftwareUpdateInfo, UpdateCheckRequest};
@@ -102,6 +105,25 @@ pub trait OriginClient: Send + Sync {
         fragment_index: Option<usize>,
         source_type: Option<&str>,
     ) -> Result<(), PontemeshError>;
+
+    /// Reports what happened to one fragment obtained from `source`.
+    fn record_source_event(
+        &self,
+        package: &AccessPackage,
+        event_type: &str,
+        fragment_index: usize,
+        source: &AuthorizedSource,
+    ) -> Result<(), PontemeshError> {
+        self.record_event(
+            &package.id,
+            &package.package_token,
+            &package.bucket,
+            &package.key,
+            event_type,
+            Some(fragment_index),
+            Some(source_type_name(source.source_type)),
+        )
+    }
 
     fn announce_peer_availability(
         &self,
@@ -215,6 +237,81 @@ impl PeerAuthorizer for HttpOriginClient {
     }
 }
 
+impl HttpOriginClient {
+    #[allow(clippy::too_many_arguments)]
+    fn post_fragment_event(
+        &self,
+        package_id: &str,
+        package_token: &str,
+        bucket: &str,
+        key: &str,
+        event_type: &str,
+        fragment_index: usize,
+        source_type: &str,
+        peer_availability_id: Option<&str>,
+    ) -> Result<(), PontemeshError> {
+        let manifest = {
+            let cached = self
+                .manifest_cache
+                .lock()
+                .ok()
+                .and_then(|cache| cache.get(&(bucket.to_string(), key.to_string())).cloned());
+            match cached {
+                Some(manifest) => manifest,
+                None => self.get_manifest(bucket, key)?,
+            }
+        };
+        let fragment = manifest
+            .fragments
+            .iter()
+            .find(|fragment| fragment.index == fragment_index)
+            .ok_or_else(|| {
+                PontemeshError::OriginRequestFailed(format!(
+                    "fragment {fragment_index} not found in manifest"
+                ))
+            })?;
+        let (event_type, outcome) = match event_type {
+            "FRAGMENT_VALIDATED" => ("FRAGMENT_VALIDATED", "SUCCESS"),
+            "SOURCE_FAILED" | "SOURCE_FAILURE" => ("SOURCE_FAILURE", "FAILURE"),
+            "FRAGMENT_REJECTED" => ("FRAGMENT_REJECTED", "REJECTED"),
+            "FALLBACK_DECISION" => ("FALLBACK_DECISION", "SUCCESS"),
+            _ => return Ok(()),
+        };
+        let mut event = json!({
+            "sourceType": source_type,
+            "fragmentHash": fragment.sha256,
+            "eventType": event_type,
+            "fragmentIndex": fragment.index,
+            "bytesTransferred": fragment.size_bytes,
+            "outcome": outcome,
+        });
+        if let Some(id) = peer_availability_id {
+            event["peerAvailabilityId"] = json!(id);
+        }
+        let package_id = url_component(package_id);
+        let bucket = url_component(bucket);
+        let key = object_path(key);
+        let response = self
+            .http
+            .post(self.url(&format!(
+                "/pontemesh/access-packages/{package_id}/events/{bucket}/{key}"
+            )))
+            .bearer_auth(package_token)
+            .json(&event)
+            .send()
+            .map_err(|error| PontemeshError::OriginRequestFailed(error.to_string()))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().unwrap_or_default();
+            return Err(PontemeshError::OriginRequestFailed(format_http_error(
+                status.as_u16(),
+                &body,
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl OriginClient for HttpOriginClient {
     fn create_access_package(
         &self,
@@ -304,65 +401,41 @@ impl OriginClient for HttpOriginClient {
         let Some(fragment_index) = fragment_index else {
             return Ok(());
         };
-        let manifest = {
-            let cached = self
-                .manifest_cache
-                .lock()
-                .ok()
-                .and_then(|cache| cache.get(&(bucket.to_string(), key.to_string())).cloned());
-            match cached {
-                Some(manifest) => manifest,
-                None => self.get_manifest(bucket, key)?,
-            }
-        };
-        let fragment = manifest
-            .fragments
-            .iter()
-            .find(|fragment| fragment.index == fragment_index)
-            .ok_or_else(|| {
-                PontemeshError::OriginRequestFailed(format!(
-                    "fragment {fragment_index} not found in manifest"
-                ))
-            })?;
         let source_type = source_type.unwrap_or("ORIGIN");
+        // The Origin rejects a peer event without the id of the peer source,
+        // which only record_source_event has.
         if source_type == "PEER" {
             return Ok(());
         }
-        let (event_type, outcome) = match event_type {
-            "FRAGMENT_VALIDATED" => ("FRAGMENT_VALIDATED", "SUCCESS"),
-            "SOURCE_FAILED" | "SOURCE_FAILURE" => ("SOURCE_FAILURE", "FAILURE"),
-            "FRAGMENT_REJECTED" => ("FRAGMENT_REJECTED", "REJECTED"),
-            "FALLBACK_DECISION" => ("FALLBACK_DECISION", "SUCCESS"),
-            _ => return Ok(()),
-        };
-        let package_id = url_component(package_id);
-        let bucket = url_component(bucket);
-        let key = object_path(key);
-        let response = self
-            .http
-            .post(self.url(&format!(
-                "/pontemesh/access-packages/{package_id}/events/{bucket}/{key}"
-            )))
-            .bearer_auth(package_token)
-            .json(&json!({
-                "sourceType": source_type,
-                "fragmentHash": fragment.sha256,
-                "eventType": event_type,
-                "fragmentIndex": fragment.index,
-                "bytesTransferred": fragment.size_bytes,
-                "outcome": outcome,
-            }))
-            .send()
-            .map_err(|error| PontemeshError::OriginRequestFailed(error.to_string()))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().unwrap_or_default();
-            return Err(PontemeshError::OriginRequestFailed(format_http_error(
-                status.as_u16(),
-                &body,
-            )));
-        }
-        Ok(())
+        self.post_fragment_event(
+            package_id,
+            package_token,
+            bucket,
+            key,
+            event_type,
+            fragment_index,
+            source_type,
+            None,
+        )
+    }
+
+    fn record_source_event(
+        &self,
+        package: &AccessPackage,
+        event_type: &str,
+        fragment_index: usize,
+        source: &AuthorizedSource,
+    ) -> Result<(), PontemeshError> {
+        self.post_fragment_event(
+            &package.id,
+            &package.package_token,
+            &package.bucket,
+            &package.key,
+            event_type,
+            fragment_index,
+            source_type_name(source.source_type),
+            (source.source_type == SourceType::Peer).then_some(source.id.as_str()),
+        )
     }
 
     fn announce_peer_availability(
@@ -553,5 +626,92 @@ mod tests {
             object_path("../admin/./secret token"),
             "%2E%2E/admin/%2E/secret%20token"
         );
+    }
+
+    /// Answers one request with 201 and returns it.
+    fn accept_one(listener: std::net::TcpListener) -> std::thread::JoinHandle<String> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("header");
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().expect("content length");
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).expect("body");
+            stream
+                .write_all(
+                    b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .expect("response");
+            head + &String::from_utf8(body).expect("utf8 body")
+        })
+    }
+
+    #[test]
+    fn source_events_name_the_peer_that_served_the_fragment() {
+        for (source_type, sent_id) in [
+            (SourceType::Peer, Some("availability-1")),
+            (SourceType::Origin, None),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let url = format!("http://{}", listener.local_addr().expect("address"));
+            let server = accept_one(listener);
+            let client = HttpOriginClient::new(PontemeshClientConfig::new(url, "app-token"));
+            let manifest: Manifest = serde_json::from_value(json!({
+                "manifestId": "m1", "objectId": "o1", "bucket": "b", "key": "k", "version": "1",
+                "totalSizeBytes": 4, "contentType": "application/octet-stream",
+                "objectHashAlgorithm": "SHA-256", "objectSha256": "0".repeat(64),
+                "fragmentSizeBytes": 4, "availabilityState": "AVAILABLE",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "fragments": [{
+                    "fragmentId": "f0", "index": 0, "byteRangeStart": 0, "byteRangeEnd": 3,
+                    "sizeBytes": 4, "hashAlgorithm": "SHA-256", "sha256": "a".repeat(64),
+                    "priority": "NORMAL", "fallbackRangeHeader": "bytes=0-3",
+                }],
+            }))
+            .expect("manifest");
+            client
+                .manifest_cache
+                .lock()
+                .expect("cache")
+                .insert(("b".to_string(), "k".to_string()), manifest.clone());
+            let package: AccessPackage = serde_json::from_value(json!({
+                "id": "p1", "packageToken": "package-token", "bucket": "b", "key": "k",
+                "version": "1", "manifestId": "m1", "expiresAt": "2099-01-01T00:00:00Z",
+                "scope": [], "authorizedSources": [], "sourceSelection": {},
+                "fallback": serde_json::to_value(crate::contracts::FallbackContract::default())
+                    .expect("fallback"),
+                "manifest": manifest,
+            }))
+            .expect("package");
+            let source: AuthorizedSource = serde_json::from_value(json!({
+                "id": "availability-1", "sourceType": source_type, "endpoint": "e",
+                "priority": 1, "expiresAt": "2099-01-01T00:00:00Z", "availableFragments": [0],
+            }))
+            .expect("source");
+
+            client
+                .record_source_event(&package, "FRAGMENT_VALIDATED", 0, &source)
+                .expect("event accepted");
+
+            let request = server.join().expect("server");
+            assert!(request.contains("/pontemesh/access-packages/p1/events/b/k"));
+            let body: serde_json::Value =
+                serde_json::from_str(&request[request.find('{').expect("json body")..])
+                    .expect("json");
+            assert_eq!(body["sourceType"], source_type_name(source_type));
+            assert_eq!(body["peerAvailabilityId"].as_str(), sent_id);
+            assert_eq!(body["bytesTransferred"], 4);
+        }
     }
 }

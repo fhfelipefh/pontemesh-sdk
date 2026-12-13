@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- Peer protocol is now `/pontemesh/fragment/3`. Peers on 0.4.x cannot exchange
+  fragments with this version and fall back to their other sources.
+
+### Fixes
+
+- Fragment bytes travel as a CBOR byte string. They were sent as a list of
+  integers, which made a 1 MiB fragment take about 1.9 MiB on the wire.
+- Transfers from peers are reported to the Origin, so it can account for
+  peer offload. The server needs no change.
+
 ## 0.4.1
 
 - Fix: a peer stopped answering after 64 requests in one second, so downloads
